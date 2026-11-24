@@ -1,0 +1,2 @@
+model_name,architecture,layers,hidden_dim,pooling,learning_rate,split_seed,train_mae,train_rmse,val_mae,val_rmse,test_mae,test_rmse,checkpoint_file
+Baseline GCN,GCN,3,64,mean,0.001,42,0.904,1.184,1.0,1.226,0.996,1.305,models/baseline_gcn.pt
