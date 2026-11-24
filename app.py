@@ -186,19 +186,66 @@ with tab_dataset:
 # TAB 2: GNN MODEL EVALUATION
 # ==============================================================================
 with tab_gnn:
-    preds_file = Path("results/baseline_gcn_predictions.csv")
-    history_file = Path("results/baseline_gcn_history.csv")
     comparison_file = Path("results/model_comparison.csv")
+    
+    # Discover available trained models
+    models_dict = {}
+    if Path("results/candidate_deep_gat_predictions.csv").exists():
+        models_dict["Candidate Deep GAT (4 Layers, Mean+Sum)"] = {
+            "pred": Path("results/candidate_deep_gat_predictions.csv"),
+            "hist": Path("results/candidate_deep_gat_history.csv"),
+            "arch": "GAT (4 Layers, 4 Heads)",
+            "sub": "Mean + Sum Pooling"
+        }
+    if Path("results/candidate_gat_predictions.csv").exists():
+        models_dict["Candidate GAT (3 Layers, Attention)"] = {
+            "pred": Path("results/candidate_gat_predictions.csv"),
+            "hist": Path("results/candidate_gat_history.csv"),
+            "arch": "GAT (3 Layers, 4 Heads)",
+            "sub": "Mean Pooling"
+        }
+    if Path("results/baseline_gcn_predictions.csv").exists():
+        models_dict["Baseline GCN (3 Layers)"] = {
+            "pred": Path("results/baseline_gcn_predictions.csv"),
+            "hist": Path("results/baseline_gcn_history.csv"),
+            "arch": "GCN (3 Layers)",
+            "sub": "Mean Pooling"
+        }
 
-    if not preds_file.exists():
+    if not models_dict:
         st.info("Predictions not found. Run python train_gnn.py to generate model outputs.")
     else:
-        df_gnn = pd.read_csv(preds_file)
+        # Comparison Leaderboard at the top
+        if comparison_file.exists():
+            st.subheader("Model Comparison")
+            df_comp = pd.read_csv(comparison_file)
+            st.dataframe(
+                df_comp,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "model_name": st.column_config.TextColumn("Model"),
+                    "architecture": st.column_config.TextColumn("Architecture"),
+                    "layers": st.column_config.NumberColumn("Layers"),
+                    "hidden_dim": st.column_config.NumberColumn("Hidden Dim"),
+                    "pooling": st.column_config.TextColumn("Pooling"),
+                    "train_mae": st.column_config.NumberColumn("Train MAE", format="%.3f"),
+                    "val_mae": st.column_config.NumberColumn("Val MAE", format="%.3f"),
+                    "test_mae": st.column_config.NumberColumn("Test MAE", format="%.3f"),
+                    "test_rmse": st.column_config.NumberColumn("Test RMSE", format="%.3f"),
+                    "checkpoint_file": st.column_config.TextColumn("Checkpoint")
+                }
+            )
 
-        # ----------------------------------------------------------------------
-        # 1. Performance Metrics
-        # ----------------------------------------------------------------------
-        st.subheader("Model Performance")
+        # Model Selector
+        st.subheader("Model Performance & Diagnostics")
+        selected_model_name = st.selectbox(
+            "Select model to inspect:",
+            options=list(models_dict.keys()),
+            index=0
+        )
+        selected_info = models_dict[selected_model_name]
+        df_gnn = pd.read_csv(selected_info["pred"])
 
         df_test = df_gnn[df_gnn["split"] == "test"]
         test_mae = float(df_test["gnn_abs_error"].mean())
@@ -207,39 +254,18 @@ with tab_gnn:
         test_r2 = float(test_corr ** 2) if pd.notnull(test_corr) else 0.0
 
         col_m1, col_m2, col_m3, col_m4 = st.columns(4)
-        col_m1.metric("Model", "GCN (3 Layers)", delta="Mean Pooling")
+        col_m1.metric("Selected Model", selected_info["arch"], delta=selected_info["sub"])
         col_m2.metric("Test MAE", f"{test_mae:.3f} log S", help="Mean absolute error on test split.")
         col_m3.metric("Test RMSE", f"{test_rmse:.3f} log S", help="Root mean squared error on test split.")
         col_m4.metric("Test R2", f"{test_r2:.3f}", help="Coefficient of determination on test split.")
 
-        if comparison_file.exists():
-            with st.expander("Model Comparison Table", expanded=False):
-                df_comp = pd.read_csv(comparison_file)
-                st.dataframe(
-                    df_comp,
-                    width="stretch",
-                    hide_index=True,
-                    column_config={
-                        "model_name": st.column_config.TextColumn("Model"),
-                        "architecture": st.column_config.TextColumn("Architecture"),
-                        "layers": st.column_config.NumberColumn("Layers"),
-                        "hidden_dim": st.column_config.NumberColumn("Hidden Dim"),
-                        "pooling": st.column_config.TextColumn("Pooling"),
-                        "train_mae": st.column_config.NumberColumn("Train MAE", format="%.3f"),
-                        "val_mae": st.column_config.NumberColumn("Val MAE", format="%.3f"),
-                        "test_mae": st.column_config.NumberColumn("Test MAE", format="%.3f"),
-                        "test_rmse": st.column_config.NumberColumn("Test RMSE", format="%.3f"),
-                        "checkpoint_file": st.column_config.TextColumn("Checkpoint")
-                    }
-                )
-
         # ----------------------------------------------------------------------
         # 2. Training Curve
         # ----------------------------------------------------------------------
-        if history_file.exists():
-            df_hist = pd.read_csv(history_file)
+        if selected_info["hist"].exists():
+            df_hist = pd.read_csv(selected_info["hist"])
             st.markdown("##### Training History")
-            st.caption("Training loss and validation error across 100 epochs.")
+            st.caption(f"Training loss and validation error across {len(df_hist)} epochs for {selected_model_name}.")
 
             fig_curve = go.Figure()
             fig_curve.add_trace(go.Scatter(
@@ -273,7 +299,7 @@ with tab_gnn:
                 yaxis=dict(title="Loss / Error", showgrid=True, gridcolor="rgba(255,255,255,0.06)"),
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1)
             )
-            st.plotly_chart(fig_curve, width="stretch")
+            st.plotly_chart(fig_curve, width="stretch", key=f"curve_{selected_model_name}")
 
         st.markdown("<hr style='border-color: rgba(255,255,255,0.08); margin: 1.2rem 0;'>", unsafe_allow_html=True)
 

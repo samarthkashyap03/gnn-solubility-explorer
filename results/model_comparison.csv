@@ -1,2 +1,4 @@
 model_name,architecture,layers,hidden_dim,pooling,learning_rate,split_seed,train_mae,train_rmse,val_mae,val_rmse,test_mae,test_rmse,checkpoint_file
 Baseline GCN,GCN,3,64,mean,0.001,42,0.904,1.184,1.0,1.226,0.996,1.305,models/baseline_gcn.pt
+Candidate GAT,GAT (Attention),3,64,mean,0.001,42,0.648,0.898,0.749,0.997,0.793,1.031,models/candidate_gat.pt
+Candidate Deep GAT,GAT (Attention),4,64,mean+sum,0.001,42,0.515,0.683,0.477,0.647,0.632,0.898,models/candidate_deep_gat.pt
