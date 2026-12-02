@@ -39,3 +39,7 @@ venv.bak/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Reports
+TASK1_REPORT.md
+

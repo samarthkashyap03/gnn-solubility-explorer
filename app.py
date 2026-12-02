@@ -7,6 +7,60 @@ import plotly.express as px
 import plotly.graph_objects as go
 import streamlit as st
 
+try:
+    from rdkit import Chem
+    from rdkit.Chem.Draw import rdMolDraw2D
+    HAS_RDKIT = True
+except ImportError:
+    HAS_RDKIT = False
+
+
+def render_mol_svg(smiles: str, width: int = 280, height: int = 210) -> str | None:
+    """Render a SMILES string to an RDKit SVG string, or None if unavailable."""
+    if not HAS_RDKIT:
+        return None
+    mol = Chem.MolFromSmiles(str(smiles).strip())
+    if mol is None:
+        return None
+    drawer = rdMolDraw2D.MolDraw2DSVG(width, height)
+    drawer.DrawMolecule(mol)
+    drawer.FinishDrawing()
+    return drawer.GetDrawingText()
+
+
+def header_with_info(title: str, info_text: str, subheader: bool = False):
+    """Render a section heading with a compact info popover."""
+    c_title, c_info = st.columns([12, 1])
+    with c_title:
+        if subheader:
+            st.subheader(title)
+        else:
+            st.markdown(f"##### {title}")
+    with c_info:
+        with st.popover("i", help="Click for a simple explanation"):
+            st.markdown(info_text)
+
+
+def render_compound_card(row, accent_color: str = "#34D399"):
+    """Render a compact card showing a compound's prediction metrics above its 2D structure."""
+    with st.container(border=True):
+        c_name, c_split = st.columns([3.5, 1])
+        c_name.markdown(f"**{row['Compound ID']}**")
+        c_split.markdown(
+            f"<div style='text-align:right; font-size:0.75rem; color:#94A3B8;'>{row['split'].upper()}</div>",
+            unsafe_allow_html=True
+        )
+        m1, m2, m3 = st.columns(3)
+        m1.markdown(f"<span style='color:#94A3B8; font-size:0.78rem;'>Measured</span><br><b>{row['measured log solubility in mols per litre']:.2f}</b>", unsafe_allow_html=True)
+        m2.markdown(f"<span style='color:#94A3B8; font-size:0.78rem;'>Predicted</span><br><b>{row['gnn_predicted_solubility']:.2f}</b>", unsafe_allow_html=True)
+        m3.markdown(f"<span style='color:#94A3B8; font-size:0.78rem;'>Abs Error</span><br><b style='color:{accent_color};'>{row['gnn_abs_error']:.3f}</b>", unsafe_allow_html=True)
+        svg = render_mol_svg(row["smiles"], width=230, height=130)
+        if svg:
+            st.markdown(
+                f'<div style="background:#FFFFFF; border-radius:6px; padding:4px; margin-top:6px; display:flex; justify-content:center;">{svg}</div>',
+                unsafe_allow_html=True
+            )
+
 
 ## Page setup
 st.set_page_config(
@@ -215,57 +269,68 @@ with tab_gnn:
     if not models_dict:
         st.info("Predictions not found. Run python train_gnn.py to generate model outputs.")
     else:
-        # Comparison Leaderboard at the top
+        col_sel1, col_sel2 = st.columns([2, 1])
+        with col_sel1:
+            selected_model_name = st.selectbox(
+                "Select model to inspect:",
+                options=list(models_dict.keys()),
+                index=0
+            )
+        with col_sel2:
+            selected_split = st.selectbox(
+                "Filter data split:",
+                options=["All", "test", "val", "train"],
+                index=0,
+                help="Filter metrics, charts, and molecule cards to a specific split (e.g. unseen test molecules)."
+            )
+
+        selected_info = models_dict[selected_model_name]
+        df_gnn = pd.read_csv(selected_info["pred"])
+        df_view = df_gnn if selected_split == "All" else df_gnn[df_gnn["split"] == selected_split].copy()
+
+        split_label = "Overall" if selected_split == "All" else selected_split.capitalize()
+        view_mae = float(df_view["gnn_abs_error"].mean())
+        view_rmse = float(np.sqrt((df_view["gnn_error"] ** 2).mean()))
+        view_corr = df_view["measured log solubility in mols per litre"].corr(df_view["gnn_predicted_solubility"])
+        view_r2 = float(view_corr ** 2) if pd.notnull(view_corr) else 0.0
+
+        col_m1, col_m2, col_m3, col_m4 = st.columns(4)
+        col_m1.metric("Selected Model", selected_info["arch"], delta=selected_info["sub"])
+        col_m2.metric(f"{split_label} MAE", f"{view_mae:.3f} log S", help="Average mistake in log S (smaller is better).")
+        col_m3.metric(f"{split_label} RMSE", f"{view_rmse:.3f} log S", help="Penalizes big mistakes more heavily than MAE (smaller is better).")
+        col_m4.metric(f"{split_label} R²", f"{view_r2:.3f}", help="How closely predictions match real solubility, from 0 to 1 (1.0 is perfect).")
+
         if comparison_file.exists():
-            st.subheader("Model Comparison")
+            header_with_info(
+                "Model Comparison",
+                "Each row is a trained model tested on the exact same molecules.\n\n"
+                "- **MAE / RMSE**: Average mistake in solubility prediction. **Lower is better.**\n"
+                "- **Progression**: Moving from Baseline GCN (0.996 error) to Candidate Deep GAT (0.632 error) cuts mistakes by about **37%**."
+            )
+            st.caption("Shared settings: 1,128 compounds | 80% Train (902) / 10% Val (113) / 10% Test (113), seed=42 | Hidden dim=64, Adam lr=0.001, 150 epochs")
             df_comp = pd.read_csv(comparison_file)
+            display_cols = ["model_name", "architecture", "layers", "pooling", "val_mae", "test_mae", "test_rmse"]
             st.dataframe(
-                df_comp,
+                df_comp[display_cols],
                 width="stretch",
                 hide_index=True,
                 column_config={
                     "model_name": st.column_config.TextColumn("Model"),
                     "architecture": st.column_config.TextColumn("Architecture"),
                     "layers": st.column_config.NumberColumn("Layers"),
-                    "hidden_dim": st.column_config.NumberColumn("Hidden Dim"),
                     "pooling": st.column_config.TextColumn("Pooling"),
-                    "train_mae": st.column_config.NumberColumn("Train MAE", format="%.3f"),
                     "val_mae": st.column_config.NumberColumn("Val MAE", format="%.3f"),
                     "test_mae": st.column_config.NumberColumn("Test MAE", format="%.3f"),
-                    "test_rmse": st.column_config.NumberColumn("Test RMSE", format="%.3f"),
-                    "checkpoint_file": st.column_config.TextColumn("Checkpoint")
+                    "test_rmse": st.column_config.NumberColumn("Test RMSE", format="%.3f")
                 }
             )
 
-        # Model Selector
-        st.subheader("Model Performance & Diagnostics")
-        selected_model_name = st.selectbox(
-            "Select model to inspect:",
-            options=list(models_dict.keys()),
-            index=0
-        )
-        selected_info = models_dict[selected_model_name]
-        df_gnn = pd.read_csv(selected_info["pred"])
-
-        df_test = df_gnn[df_gnn["split"] == "test"]
-        test_mae = float(df_test["gnn_abs_error"].mean())
-        test_rmse = float(np.sqrt((df_test["gnn_error"] ** 2).mean()))
-        test_corr = df_test["measured log solubility in mols per litre"].corr(df_test["gnn_predicted_solubility"])
-        test_r2 = float(test_corr ** 2) if pd.notnull(test_corr) else 0.0
-
-        col_m1, col_m2, col_m3, col_m4 = st.columns(4)
-        col_m1.metric("Selected Model", selected_info["arch"], delta=selected_info["sub"])
-        col_m2.metric("Test MAE", f"{test_mae:.3f} log S", help="Mean absolute error on test split.")
-        col_m3.metric("Test RMSE", f"{test_rmse:.3f} log S", help="Root mean squared error on test split.")
-        col_m4.metric("Test R2", f"{test_r2:.3f}", help="Coefficient of determination on test split.")
-
-        # ----------------------------------------------------------------------
-        # 2. Training Curve
-        # ----------------------------------------------------------------------
         if selected_info["hist"].exists():
             df_hist = pd.read_csv(selected_info["hist"])
-            st.markdown("##### Training History")
-            st.caption(f"Training loss and validation error across {len(df_hist)} epochs for {selected_model_name}.")
+            header_with_info(
+                "Training History",
+                "Shows how the model improved during training. Both training loss and validation error should go down and stay close together — that means it is learning real patterns, not just memorizing."
+            )
 
             fig_curve = go.Figure()
             fig_curve.add_trace(go.Scatter(
@@ -304,19 +369,21 @@ with tab_gnn:
         st.markdown("<hr style='border-color: rgba(255,255,255,0.08); margin: 1.2rem 0;'>", unsafe_allow_html=True)
 
         # ----------------------------------------------------------------------
-        # 3. Prediction & Error Analysis
+        # Prediction & Error Analysis
         # ----------------------------------------------------------------------
         st.subheader("Prediction Analysis")
-        st.caption("Evaluation of predictions across data splits and molecular properties.")
+        st.caption(f"Showing {len(df_view)} compounds ({selected_split} split) across solubility and molecular characteristics.")
 
         col_g1, col_g2 = st.columns(2)
 
         with col_g1:
-            st.markdown("##### Measured vs. GNN Predicted")
-            st.caption("Dashed line shows exact agreement between measured and predicted values.")
+            header_with_info(
+                "Measured vs. GNN Predicted",
+                "Each dot is a molecule. Dots close to the dashed diagonal line are accurate predictions; dots far away are mistakes."
+            )
 
             fig_parity = px.scatter(
-                df_gnn,
+                df_view,
                 x="measured log solubility in mols per litre",
                 y="gnn_predicted_solubility",
                 color="split",
@@ -335,8 +402,8 @@ with tab_gnn:
                 }
             )
 
-            min_ax = min(df_gnn["measured log solubility in mols per litre"].min(), df_gnn["gnn_predicted_solubility"].min()) - 0.5
-            max_ax = max(df_gnn["measured log solubility in mols per litre"].max(), df_gnn["gnn_predicted_solubility"].max()) + 0.5
+            min_ax = min(df_view["measured log solubility in mols per litre"].min(), df_view["gnn_predicted_solubility"].min()) - 0.5
+            max_ax = max(df_view["measured log solubility in mols per litre"].max(), df_view["gnn_predicted_solubility"].max()) + 0.5
             fig_parity.add_shape(
                 type="line",
                 line=dict(dash="dash", color="rgba(255, 255, 255, 0.4)", width=2),
@@ -345,20 +412,22 @@ with tab_gnn:
             )
 
             fig_parity.update_layout(
-                height=360,
+                height=340,
                 margin=dict(l=10, r=10, t=10, b=10),
                 legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
                 xaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.06)"),
                 yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.06)")
             )
-            st.plotly_chart(fig_parity, width="stretch")
+            st.plotly_chart(fig_parity, width="stretch", key=f"parity_{selected_model_name}_{selected_split}")
 
         with col_g2:
-            st.markdown("##### Prediction Error vs. Solubility")
-            st.caption("Distribution of absolute errors across solubility ranges.")
+            header_with_info(
+                "Prediction Error vs. Solubility",
+                "Higher dots mean bigger mistakes. Darker red means heavier molecules. Errors usually rise at very low (< -6) or very high (> 0) solubility."
+            )
 
             fig_err_sol = px.scatter(
-                df_gnn,
+                df_view,
                 x="measured log solubility in mols per litre",
                 y="gnn_abs_error",
                 color="Molecular Weight",
@@ -373,110 +442,210 @@ with tab_gnn:
             )
 
             fig_err_sol.update_layout(
-                height=360,
+                height=340,
                 margin=dict(l=10, r=10, t=10, b=10),
                 xaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.06)"),
                 yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.06)")
             )
-            st.plotly_chart(fig_err_sol, width="stretch")
+            st.plotly_chart(fig_err_sol, width="stretch", key=f"err_sol_{selected_model_name}_{selected_split}")
 
         col_s1, col_s2 = st.columns([1.2, 1])
 
         with col_s1:
-            st.markdown("##### Average Error by Ring Count")
-            ring_err = df_gnn.groupby("Number of Rings")["gnn_abs_error"].agg(["mean", "count"]).reset_index()
-            ring_err.columns = ["Number of Rings", "Mean Absolute Error", "Molecules Count"]
+            header_with_info(
+                "Average Error by Characteristic",
+                "Shows the average prediction mistake grouped by a molecular property, so you can spot which molecule types are easiest or hardest."
+            )
+            char_options = [
+                "Number of Rings",
+                "Molecular Weight",
+                "Number of H-Bond Donors",
+                "Number of Rotatable Bonds",
+                "Polar Surface Area"
+            ]
+            col_c1, col_c2 = st.columns([3, 1])
+            with col_c1:
+                selected_char = st.selectbox(
+                    "Group error by:",
+                    options=char_options,
+                    index=0,
+                    key=f"char_select_{selected_model_name}"
+                )
 
-            fig_rings = px.bar(
-                ring_err,
-                x="Number of Rings",
+            df_char = df_view.copy()
+            if selected_char == "Molecular Weight":
+                bins = [0, 150, 250, 350, 1000]
+                labels_b = ["<150", "150-250", "250-350", "350+"]
+                df_char["group_val"] = pd.cut(df_char[selected_char], bins=bins, labels=labels_b, right=False)
+                is_categorical = True
+            elif selected_char == "Polar Surface Area":
+                bins = [-0.1, 0.1, 40, 80, 1000]
+                labels_b = ["0 (Non-polar)", "1-40", "40-80", "80+"]
+                df_char["group_val"] = pd.cut(df_char[selected_char], bins=bins, labels=labels_b, right=False)
+                is_categorical = True
+            else:
+                df_char["group_val"] = df_char[selected_char]
+                is_categorical = False
+
+            char_err = df_char.groupby("group_val", observed=False)["gnn_abs_error"].agg(["mean", "count"]).reset_index()
+            char_err.columns = ["Group", "Mean Absolute Error", "Molecules Count"]
+            char_err = char_err[char_err["Molecules Count"] > 0]
+
+            with col_c2:
+                st.markdown("<div style='height: 1.7rem;'></div>", unsafe_allow_html=True)
+                with st.popover("i Trend", help="Click to see what this chart shows"):
+                    if not char_err.empty:
+                        min_row = char_err.loc[char_err["Mean Absolute Error"].idxmin()]
+                        max_row = char_err.loc[char_err["Mean Absolute Error"].idxmax()]
+                        char_notes = {
+                            "Number of Rings": "Simple molecules with fewer rings are easier to predict. Compounds with 4+ rings are rarer and more complex, so errors rise.",
+                            "Molecular Weight": "Lighter molecules are easier to estimate. Heavy molecules (350+ g/mol) have more atoms and interactions, leading to larger mistakes.",
+                            "Number of H-Bond Donors": "Molecules with 0-2 donors are very common. Those with many donors interact strongly with water and have fewer training examples.",
+                            "Number of Rotatable Bonds": "Very rigid molecules (0 rotatable bonds) or very flexible chains (6+) tend to have higher errors than average.",
+                            "Polar Surface Area": "Non-polar molecules (PSA = 0) and very polar ones (80+) sit at the extremes of water solubility, making them harder to predict."
+                        }
+                        st.markdown(
+                            f"**Lowest error:** `{min_row['Group']}` ({min_row['Mean Absolute Error']:.2f} log S, n={int(min_row['Molecules Count'])})\n\n"
+                            f"**Highest error:** `{max_row['Group']}` ({max_row['Mean Absolute Error']:.2f} log S, n={int(max_row['Molecules Count'])})\n\n"
+                            f"{char_notes.get(selected_char, '')}"
+                        )
+
+            fig_char = px.bar(
+                char_err,
+                x="Group",
                 y="Mean Absolute Error",
                 color="Mean Absolute Error",
                 color_continuous_scale="Purples",
                 hover_data=["Molecules Count"],
-                labels={"Mean Absolute Error": "Avg Absolute Error", "Number of Rings": "Rings"}
+                labels={"Mean Absolute Error": "Avg Absolute Error", "Group": selected_char}
             )
-            fig_rings.update_layout(
-                height=280,
+            fig_char.update_layout(
+                height=260,
                 margin=dict(l=10, r=10, t=10, b=10),
                 coloraxis_showscale=False,
-                xaxis=dict(tickmode="linear", dtick=1, showgrid=False),
+                xaxis=dict(
+                    tickmode="array" if is_categorical else "linear",
+                    dtick=None if is_categorical else 1,
+                    showgrid=False
+                ),
                 yaxis=dict(showgrid=True, gridcolor="rgba(255,255,255,0.06)")
             )
-            st.plotly_chart(fig_rings, width="stretch")
+            st.plotly_chart(fig_char, width="stretch", key=f"char_{selected_model_name}_{selected_split}_{selected_char}")
 
         with col_s2:
             st.markdown("##### Performance Summary")
-            st.markdown("""
-            <div style="background: rgba(30, 41, 59, 0.45); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 1rem; font-size: 0.88rem; line-height: 1.5;">
-                <p style="margin: 0 0 0.5rem 0;"><strong>Low Error Profile:</strong> Small and medium molecules with 0 to 2 rings (under 350 g/mol) have lower average error (&lt; 0.70 log units).</p>
-                <p style="margin: 0 0 0.5rem 0;"><strong>High Error Profile:</strong> Complex polycyclic compounds with 4 or more rings have higher prediction error (&gt; 1.5 log units).</p>
-                <p style="margin: 0;"><strong>Extremes:</strong> Error increases at extreme values (&lt; -6 and &gt; 0) where training data is limited.</p>
+            within_10 = float((df_view["gnn_abs_error"] <= 1.0).mean() * 100) if len(df_view) > 0 else 0.0
+
+            low_ring = df_view[df_view["Number of Rings"] <= 2]["gnn_abs_error"]
+            high_ring = df_view[df_view["Number of Rings"] >= 4]["gnn_abs_error"]
+            low_ring_txt = f"{low_ring.mean():.2f}" if len(low_ring) > 0 else "N/A"
+            high_ring_txt = f"{high_ring.mean():.2f}" if len(high_ring) > 0 else "N/A"
+
+            mid_sol = df_view[(df_view["measured log solubility in mols per litre"] >= -6) & (df_view["measured log solubility in mols per litre"] <= 0)]["gnn_abs_error"]
+            ext_sol = df_view[(df_view["measured log solubility in mols per litre"] < -6) | (df_view["measured log solubility in mols per litre"] > 0)]["gnn_abs_error"]
+            mid_sol_txt = f"{mid_sol.mean():.2f}" if len(mid_sol) > 0 else "N/A"
+            ext_sol_txt = f"{ext_sol.mean():.2f}" if len(ext_sol) > 0 else "N/A"
+
+            heavy_mol = df_view[df_view["Molecular Weight"] >= 350]["gnn_abs_error"]
+            heavy_txt = f"{heavy_mol.mean():.2f}" if len(heavy_mol) > 0 else "N/A"
+
+            st.markdown(f"""
+            <div style="background: rgba(30, 41, 59, 0.45); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 1.1rem; font-size: 0.9rem; line-height: 1.55;">
+                <div style="margin-bottom: 0.8rem;">
+                    <div style="font-weight: 600; color: #FFFFFF; margin-bottom: 0.2rem;">Overall ({split_label}, {len(df_view)} molecules)</div>
+                    <div style="color: #CBD5E1;">Average mistake is <b>{view_mae:.2f} log S</b>, and <b>{within_10:.0f}%</b> of predictions are within 1.0 log S.</div>
+                </div>
+                <div style="margin-bottom: 0.8rem;">
+                    <div style="font-weight: 600; color: #34D399; margin-bottom: 0.2rem;">Where it works well</div>
+                    <ul style="margin: 0; padding-left: 1.2rem; color: #CBD5E1;">
+                        <li>Simple molecules (0-2 rings): avg error <b>{low_ring_txt}</b></li>
+                        <li>Normal solubility (-6 to 0): avg error <b>{mid_sol_txt}</b></li>
+                    </ul>
+                </div>
+                <div>
+                    <div style="font-weight: 600; color: #F87171; margin-bottom: 0.2rem;">Where it struggles</div>
+                    <ul style="margin: 0; padding-left: 1.2rem; color: #CBD5E1;">
+                        <li>Multi-ring molecules (4+ rings): avg error <b>{high_ring_txt}</b></li>
+                        <li>Heavy molecules (350+ g/mol): avg error <b>{heavy_txt}</b></li>
+                        <li>Extreme solubility (&lt;-6 or &gt;0): avg error <b>{ext_sol_txt}</b></li>
+                    </ul>
+                </div>
             </div>
             """, unsafe_allow_html=True)
 
         st.markdown("<hr style='border-color: rgba(255,255,255,0.08); margin: 1.2rem 0;'>", unsafe_allow_html=True)
 
         # ----------------------------------------------------------------------
-        # 4. Outlier Inspection
+        # Compound Inspection
         # ----------------------------------------------------------------------
-        st.subheader("Compound Inspection")
+        c_insp, c_toggle = st.columns([4, 1])
+        with c_insp:
+            header_with_info(
+                "Compound Inspection",
+                "Compare the best predictions (left, green) with the largest mistakes (right, red), each shown directly above its 2D molecular structure.",
+                subheader=True
+            )
+        with c_toggle:
+            show_top_5 = st.checkbox("Show top 5", value=False)
+        n_cards = 5 if show_top_5 else 3
+
+        top_acc_df = df_view.sort_values("gnn_abs_error").head(n_cards)
+        top_err_df = df_view.sort_values("gnn_abs_error", ascending=False).head(n_cards)
 
         col_top, col_bot = st.columns(2)
 
         with col_top:
             st.markdown("##### Most Accurate Predictions")
-            st.dataframe(
-                df_gnn.sort_values("gnn_abs_error").head(5)[[
-                    "Compound ID", "measured log solubility in mols per litre", "gnn_predicted_solubility", "gnn_abs_error", "split"
-                ]],
-                width="stretch",
-                hide_index=True,
-                column_config={
-                    "Compound ID": st.column_config.TextColumn("Compound"),
-                    "measured log solubility in mols per litre": st.column_config.NumberColumn("Measured", format="%.2f"),
-                    "gnn_predicted_solubility": st.column_config.NumberColumn("Predicted", format="%.2f"),
-                    "gnn_abs_error": st.column_config.NumberColumn("Abs Error", format="%.3f"),
-                    "split": st.column_config.TextColumn("Split")
-                }
-            )
+            for _, row_a in top_acc_df.iterrows():
+                render_compound_card(row_a, accent_color="#34D399")
 
         with col_bot:
             st.markdown("##### Largest Prediction Errors")
-            st.dataframe(
-                df_gnn.sort_values("gnn_abs_error", ascending=False).head(5)[[
-                    "Compound ID", "measured log solubility in mols per litre", "gnn_predicted_solubility", "gnn_abs_error", "split"
-                ]],
-                width="stretch",
-                hide_index=True,
-                column_config={
-                    "Compound ID": st.column_config.TextColumn("Compound"),
-                    "measured log solubility in mols per litre": st.column_config.NumberColumn("Measured", format="%.2f"),
-                    "gnn_predicted_solubility": st.column_config.NumberColumn("Predicted", format="%.2f"),
-                    "gnn_abs_error": st.column_config.NumberColumn("Abs Error", format="%.3f"),
-                    "split": st.column_config.TextColumn("Split")
-                }
-            )
+            for _, row_e in top_err_df.iterrows():
+                render_compound_card(row_e, accent_color="#F87171")
 
+        st.markdown("<hr style='border-color: rgba(255,255,255,0.08); margin: 1.2rem 0;'>", unsafe_allow_html=True)
         st.markdown("##### Molecule Details")
-        outlier_choices = df_gnn.sort_values("gnn_abs_error", ascending=False)["Compound ID"].head(10).tolist() + df_gnn.sort_values("gnn_abs_error")["Compound ID"].head(10).tolist()
-        inspect_id = st.selectbox("Select compound:", outlier_choices)
+        top_err_ids = df_view.sort_values("gnn_abs_error", ascending=False)["Compound ID"].head(10).tolist()
+        top_acc_ids = df_view.sort_values("gnn_abs_error")["Compound ID"].head(10).tolist()
+        all_ids = df_view["Compound ID"].tolist()
+        outlier_choices = list(dict.fromkeys(top_err_ids + top_acc_ids + all_ids))
+        inspect_id = st.selectbox("Select or search compound:", outlier_choices, key=f"inspect_{selected_model_name}_{selected_split}")
 
-        m_row = df_gnn[df_gnn["Compound ID"] == inspect_id].iloc[0]
-        st.markdown(f"""
-        <div style="background: rgba(30, 41, 59, 0.45); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 1rem; margin-top: 0.5rem;">
-            <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;">
-                <span style="font-size: 1.1rem; font-weight: 600; color: #FFFFFF;">{m_row['Compound ID']}</span>
-                <span style="background: rgba(255,255,255,0.08); padding: 2px 8px; border-radius: 6px; font-size: 0.8rem;">
-                    Split: {m_row['split'].upper()}
-                </span>
+        m_row = df_view[df_view["Compound ID"] == inspect_id].iloc[0]
+
+        col_mol1, col_mol2 = st.columns([1, 2.2])
+        with col_mol1:
+            svg_str = render_mol_svg(m_row["smiles"], width=280, height=210)
+            if svg_str:
+                st.markdown(
+                    f'<div style="background: #FFFFFF; border-radius: 8px; padding: 0.5rem; display: flex; justify-content: center; align-items: center;">{svg_str}</div>',
+                    unsafe_allow_html=True
+                )
+            elif not HAS_RDKIT:
+                st.info("Install RDKit to view 2D molecular structure.")
+            else:
+                st.info("Could not parse SMILES structure.")
+
+        with col_mol2:
+            st.markdown(f"""
+            <div style="background: rgba(30, 41, 59, 0.45); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 8px; padding: 1rem;">
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;">
+                    <span style="font-size: 1.15rem; font-weight: 600; color: #FFFFFF;">{m_row['Compound ID']}</span>
+                    <span style="background: rgba(255,255,255,0.08); padding: 2px 8px; border-radius: 6px; font-size: 0.8rem;">
+                        Split: {m_row['split'].upper()}
+                    </span>
+                </div>
+                <code style="color: #38BDF8; font-size: 0.85rem; display: block; margin: 0.4rem 0;">SMILES: {m_row['smiles']}</code>
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-top: 0.7rem;">
+                    <div><span style="color:#94A3B8; font-size:0.8rem;">Measured:</span><br><b>{m_row['measured log solubility in mols per litre']:.2f} log S</b></div>
+                    <div><span style="color:#94A3B8; font-size:0.8rem;">GNN Predicted:</span><br><b>{m_row['gnn_predicted_solubility']:.2f} log S</b></div>
+                    <div><span style="color:#94A3B8; font-size:0.8rem;">Signed Error:</span><br><b>{m_row['gnn_error']:+.2f} log S</b></div>
+                    <div><span style="color:#94A3B8; font-size:0.8rem;">Abs Error:</span><br><b>{m_row['gnn_abs_error']:.3f} log S</b></div>
+                    <div><span style="color:#94A3B8; font-size:0.8rem;">Molecular Weight:</span><br><b>{m_row['Molecular Weight']:.1f} g/mol</b></div>
+                    <div><span style="color:#94A3B8; font-size:0.8rem;">Rings / HBD / Rot:</span><br><b>{int(m_row['Number of Rings'])} / {int(m_row['Number of H-Bond Donors'])} / {int(m_row['Number of Rotatable Bonds'])}</b></div>
+                    <div><span style="color:#94A3B8; font-size:0.8rem;">Polar Surface Area:</span><br><b>{m_row['Polar Surface Area']:.1f} A^2</b></div>
+                    <div><span style="color:#94A3B8; font-size:0.8rem;">ESOL Baseline:</span><br><b>{m_row['ESOL predicted log solubility in mols per litre']:.2f} log S</b></div>
+                </div>
             </div>
-            <code style="color: #38BDF8; font-size: 0.85rem; display: block; margin: 0.4rem 0;">SMILES: {m_row['smiles']}</code>
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 0.6rem;">
-                <div><span style="color:#94A3B8; font-size:0.8rem;">Measured:</span><br><b>{m_row['measured log solubility in mols per litre']:.2f} log S</b></div>
-                <div><span style="color:#94A3B8; font-size:0.8rem;">Predicted:</span><br><b>{m_row['gnn_predicted_solubility']:.2f} log S</b></div>
-                <div><span style="color:#94A3B8; font-size:0.8rem;">Error:</span><br><b>{m_row['gnn_error']:+.2f} log S</b></div>
-                <div><span style="color:#94A3B8; font-size:0.8rem;">Properties:</span><br><b>{m_row['Molecular Weight']:.1f} g/mol, {m_row['Number of Rings']} rings</b></div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
+            """, unsafe_allow_html=True)
