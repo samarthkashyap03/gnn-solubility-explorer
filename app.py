@@ -71,7 +71,7 @@ st.set_page_config(
 st.html("""
 <style>
 [data-testid="stMainBlockContainer"] {
-    padding-top: 1.5rem !important;
+    padding-top: 3.5rem !important;
 }
 .metric-card {
     background: rgba(30, 41, 59, 0.4);
