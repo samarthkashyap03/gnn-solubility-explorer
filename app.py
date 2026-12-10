@@ -242,8 +242,15 @@ with tab_dataset:
 with tab_gnn:
     comparison_file = Path("results/model_comparison.csv")
     
-    # Discover available trained models
+    # Discover available trained models (Shared Model first as default)
     models_dict = {}
+    if Path("results/shared_resgated_predictions.csv").exists():
+        models_dict["Shared Model: ResGatedGraphConv (3L, Scaffold)"] = {
+            "pred": Path("results/shared_resgated_predictions.csv"),
+            "hist": Path("results/shared_resgated_history.csv"),
+            "arch": "Shared Model",
+            "sub": "Add Pooling (Shared)"
+        }
     if Path("results/candidate_deep_gat_predictions.csv").exists():
         models_dict["Candidate Deep GAT (4 Layers, Mean+Sum)"] = {
             "pred": Path("results/candidate_deep_gat_predictions.csv"),
@@ -307,7 +314,7 @@ with tab_gnn:
                 "- **MAE / RMSE**: Average mistake in solubility prediction. **Lower is better.**\n"
                 "- **Progression**: Moving from Baseline GCN (0.996 error) to Candidate Deep GAT (0.632 error) cuts mistakes by about **37%**."
             )
-            st.caption("Shared settings: 1,128 compounds | 80% Train (902) / 10% Val (113) / 10% Test (113), seed=42 | Hidden dim=64, Adam lr=0.001, 150 epochs")
+            st.caption("1,128 compounds (80/10/10 split, seed=42) | Shared ResGated uses DeepChem scaffold split (500 epochs, dim=32); Task 1 candidates use random split (150 epochs, dim=64).")
             df_comp = pd.read_csv(comparison_file)
             display_cols = ["model_name", "architecture", "layers", "pooling", "val_mae", "test_mae", "test_rmse"]
             st.dataframe(
@@ -340,13 +347,14 @@ with tab_gnn:
                 name="Train Loss (MSE)",
                 line=dict(color="#38BDF8", width=2)
             ))
-            fig_curve.add_trace(go.Scatter(
-                x=df_hist["epoch"],
-                y=df_hist["val_mae"],
-                mode="lines",
-                name="Validation MAE",
-                line=dict(color="#34D399", width=2)
-            ))
+            if "val_mae" in df_hist.columns:
+                fig_curve.add_trace(go.Scatter(
+                    x=df_hist["epoch"],
+                    y=df_hist["val_mae"],
+                    mode="lines",
+                    name="Validation MAE",
+                    line=dict(color="#34D399", width=2)
+                ))
             fig_curve.add_trace(go.Scatter(
                 x=df_hist["epoch"],
                 y=df_hist["val_rmse"],
